@@ -1,0 +1,11 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-noorqura-a0c5e926-cbe6-423a-ad93-9e78d914ee6e",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8085
+    }
+  }
+}

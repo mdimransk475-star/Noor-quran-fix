@@ -1,0 +1,289 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'jeetrock475@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Users: Self-registration + self-profile update (cannot self-promote), Admin full read/manage
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+        incoming().uid == request.auth.uid &&
+        validString(incoming().uid, 1, 128) &&
+        validString(incoming().email, 3, 200) &&
+        validString(incoming().displayName, 1, 120) &&
+        incoming().status == 'active' &&
+        (
+          incoming().role == 'user' ||
+          (isBootstrappedAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          validString(incoming().displayName, 1, 120)
+        ) || (
+          isAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().role in ['user', 'admin'] &&
+          incoming().status in ['active', 'disabled']
+        );
+
+      allow delete: if isAdmin() && userId != request.auth.uid;
+
+      match /bookmarks/{bookmarkId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /reading_history/{surahId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /listening_stats/{statId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /story_progress/{episodeId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Admins allowlist: Users can inspect their own admin status; only admins can manage allowlist
+    match /admins/{adminUid} {
+      allow get: if isOwner(adminUid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        validString(incoming().uid, 1, 128) &&
+        validString(incoming().email, 3, 200);
+      allow delete: if isAdmin() && adminUid != request.auth.uid;
+    }
+
+    // Surahs metadata & Surah background image assignments
+    match /surahs/{surahId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        incoming().number is int &&
+        incoming().number >= 1 &&
+        incoming().number <= 114 &&
+        validString(incoming().arabicName, 1, 120) &&
+        validString(incoming().bengaliName, 1, 120) &&
+        validString(incoming().englishName, 1, 120) &&
+        incoming().ayahCount is int &&
+        incoming().ayahCount >= 1 &&
+        incoming().ayahCount <= 400 &&
+        incoming().revelationType in ['MAKKAH', 'MADINAH'] &&
+        validOptionalString(incoming(), 'backgroundImageUrl', 1500);
+      allow delete: if isAdmin();
+    }
+
+    // Reciters catalog
+    match /reciters/{reciterId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 80) &&
+        validString(incoming().nameEn, 1, 120) &&
+        validString(incoming().nameBn, 1, 120) &&
+        validOptionalString(incoming(), 'photoUrl', 1500) &&
+        validOptionalString(incoming(), 'streamBaseUrl', 1500) &&
+        validOptionalString(incoming(), 'availableSurahsCsv', 1000) &&
+        validOptionalString(incoming(), 'fallbackQariId', 80) &&
+        (!('sortOrder' in incoming()) || incoming().sortOrder is int) &&
+        (!('isDeleted' in incoming()) || incoming().isDeleted is bool);
+      allow delete: if isAdmin();
+    }
+
+    // Admin-added Quran recitation audio catalog (direct HTTPS audio URLs stored in Firestore)
+    match /quran_audio/{audioId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        incoming().surahNumber is int &&
+        incoming().surahNumber >= 1 &&
+        incoming().surahNumber <= 114 &&
+        validOptionalString(incoming(), 'surahName', 150) &&
+        validString(incoming().reciterId, 1, 80) &&
+        validOptionalString(incoming(), 'reciterName', 150) &&
+        validString(incoming().audioType, 1, 60) &&
+        validString(incoming().audioUrl, 10, 1500) &&
+        incoming().audioUrl.matches('^https://.+');
+      allow delete: if isAdmin();
+    }
+
+    // Background audio library (direct HTTPS audio URLs)
+    match /background_audio/{trackId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validString(incoming().category, 1, 80) &&
+        validString(incoming().audioUrl, 10, 1500) &&
+        incoming().audioUrl.matches('^https://.+') &&
+        incoming().isActive is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Peaceful background images library
+    match /background_images/{imageId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validString(incoming().imageUrl, 4, 1500) &&
+        incoming().assignedSurahNumber is int &&
+        incoming().assignedSurahNumber >= 0 &&
+        incoming().assignedSurahNumber <= 114;
+      allow delete: if isAdmin();
+    }
+
+    // Peaceful background videos library (scenic MP4 + thumbnail + V7 optional sound defaults)
+    match /background_videos/{videoId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validOptionalString(incoming(), 'titleBn', 200) &&
+        validOptionalString(incoming(), 'description', 600) &&
+        validString(incoming().category, 1, 60) &&
+        validString(incoming().videoUrl, 10, 1500) &&
+        incoming().videoUrl.matches('^https://.+') &&
+        validOptionalString(incoming(), 'thumbnailUrl', 1500) &&
+        validOptionalString(incoming(), 'suggestedAmbienceId', 60) &&
+        (!('hasAudio' in incoming()) || incoming().hasAudio is bool) &&
+        (!('defaultMuted' in incoming()) || incoming().defaultMuted is bool) &&
+        (!('defaultVolume' in incoming()) || ((incoming().defaultVolume is int || incoming().defaultVolume is float) && incoming().defaultVolume >= 0 && incoming().defaultVolume <= 1)) &&
+        incoming().isActive is bool &&
+        (!('sortOrder' in incoming()) || incoming().sortOrder is int);
+      allow delete: if isAdmin();
+    }
+
+    // Public Profile Information cards (Admin write-only, signed-in read-only)
+    match /public_info_items/{itemId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validOptionalString(incoming(), 'titleBn', 200) &&
+        validOptionalString(incoming(), 'description', 1000) &&
+        incoming().itemType in ['SUBSCRIPTION', 'CHALLENGE', 'INSTAGRAM', 'WHATSAPP', 'ANNOUNCEMENT', 'LINK'] &&
+        validOptionalString(incoming(), 'actionUrl', 1500) &&
+        (!('actionUrl' in incoming()) || incoming().actionUrl == '' || incoming().actionUrl.matches('^https://.+')) &&
+        validOptionalString(incoming(), 'contactValue', 200) &&
+        incoming().sortOrder is int &&
+        incoming().isActive is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Broadcast Stories & Islamic Content (TEXT, IMAGE, VIDEO, AUDIO; Story/Discussion/Article/Reminder/Lesson; Permanent=0 or Temporary>0)
+    match /broadcast_stories/{storyId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validOptionalString(incoming(), 'caption', 2000) &&
+        validOptionalString(incoming(), 'contentKind', 40) &&
+        validOptionalString(incoming(), 'articleBody', 15000) &&
+        incoming().mediaType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO'] &&
+        validOptionalString(incoming(), 'mediaUrl', 1500) &&
+        (incoming().mediaType == 'TEXT' || (incoming().mediaUrl is string && incoming().mediaUrl.matches('^https://.+'))) &&
+        validOptionalString(incoming(), 'accentHex', 20) &&
+        validOptionalString(incoming(), 'category', 60) &&
+        (!('status' in incoming()) || incoming().status in ['published', 'archived']) &&
+        incoming().expiresAtMs is int &&
+        incoming().expiresAtMs >= 0 &&
+        incoming().isActive is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Audio Story & Podcast Series
+    match /story_series/{seriesId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validOptionalString(incoming(), 'titleBn', 200) &&
+        validOptionalString(incoming(), 'description', 3000) &&
+        validOptionalString(incoming(), 'category', 60) &&
+        validOptionalString(incoming(), 'coverImageUrl', 1500) &&
+        (!('coverImageUrl' in incoming()) || incoming().coverImageUrl == '' || incoming().coverImageUrl.matches('^https://.+')) &&
+        validOptionalString(incoming(), 'creatorName', 150) &&
+        validOptionalString(incoming(), 'language', 40) &&
+        incoming().status in ['draft', 'published', 'archived'] &&
+        (!('sortOrder' in incoming()) || incoming().sortOrder is int) &&
+        (!('isFeatured' in incoming()) || incoming().isFeatured is bool) &&
+        incoming().isActive is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Audio Story & Podcast Episodes
+    match /story_episodes/{episodeId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().id, 1, 120) &&
+        validString(incoming().seriesId, 1, 120) &&
+        validString(incoming().title, 1, 200) &&
+        validOptionalString(incoming(), 'description', 3000) &&
+        validString(incoming().audioUrl, 10, 1500) &&
+        incoming().audioUrl.matches('^https://.+') &&
+        validOptionalString(incoming(), 'coverImageUrl', 1500) &&
+        (!('coverImageUrl' in incoming()) || incoming().coverImageUrl == '' || incoming().coverImageUrl.matches('^https://.+')) &&
+        incoming().episodeNumber is int &&
+        incoming().episodeNumber >= 1 &&
+        incoming().durationSec is int &&
+        incoming().durationSec >= 0 &&
+        (!('publishAtMs' in incoming()) || (incoming().publishAtMs is int && incoming().publishAtMs >= 0)) &&
+        incoming().status in ['draft', 'published', 'scheduled', 'archived'] &&
+        incoming().isActive is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Global application settings
+    match /app_settings/{settingId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() &&
+        validString(incoming().appTitle, 1, 80) &&
+        validString(incoming().appTitleBn, 1, 80) &&
+        validString(incoming().defaultReciterId, 1, 80);
+      allow delete: if isAdmin();
+    }
+  }
+}

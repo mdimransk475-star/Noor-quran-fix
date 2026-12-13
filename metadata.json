@@ -1,0 +1,6 @@
+{
+  "name": "Noor Quran",
+  "description": "A complete Bengali, Arabic, and English Islamic Quran application with all 114 Surahs, 30 Juz, renowned Qari recitations with background playback, ambient soundscapes, prayer times, Qibla compass, 99 Names of Allah, Duas, Tasbih, and Ramadan companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
